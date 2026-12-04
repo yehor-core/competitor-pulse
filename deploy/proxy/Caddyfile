@@ -1,0 +1,13 @@
+# Server-wide reverse proxy: one site block per project, each on its own subdomain.
+# Copy this directory to the server (for example /opt/proxy) and edit it there when adding a project.
+# A project is reached by its alias on the shared `proxy` network, never by a published port.
+
+pulse.yehor-core.de {
+	# CompetitorPulse: the frontend container serves the UI and proxies /api to the backend.
+	reverse_proxy competitor-pulse:80
+}
+
+# The first address of the live instance keeps working for links already shared.
+v2202608404314505910.hotsrv.de {
+	redir https://pulse.yehor-core.de{uri} permanent
+}
