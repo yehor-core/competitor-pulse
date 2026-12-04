@@ -2,7 +2,7 @@
 
 CompetitorPulse tracks competitor product listings over time. A scheduler polls the listing source, decides which differences matter to a product manager, and asks an LLM to explain each change in plain English. A small React UI shows the competitor list and a timeline per competitor.
 
-- **Live instance:** <https://v2202608404314505910.hotsrv.de/> (API health: <https://v2202608404314505910.hotsrv.de/api/health>). It runs the compose file plus `docker-compose.prod.yml` on a VPS, see [Deploy to a VPS](#deploy-to-a-vps).
+- **Live instance:** <https://pulse.yehor-core.de/> (API health: <https://pulse.yehor-core.de/api/health>). It runs the compose file plus `docker-compose.prod.yml` on a VPS, see [Deploy to a VPS](#deploy-to-a-vps).
 
 Terms follow the domain language of the project: a **Competitor** is tracked by id, each attempt to fetch its listing is a **Poll**, every Poll is stored as a **Snapshot**, and a **Change** is a difference that matters, compared with the **Baseline** (the last successful Poll).
 
@@ -113,7 +113,7 @@ All configuration is environment variables, validated at startup with zod. An in
 | `SCHEDULER_TICK_MS`          | `1000`   | How often the scheduler looks for Competitors that are due.                                        |
 | `POLL_MAX_IN_FLIGHT`         | `4`      | Maximum Polls running at once.                                                                     |
 
-For the VPS override only: `SITE_ADDRESS` (see below). Test and e2e variables are described above.
+Test and e2e variables are described above.
 
 ## API
 
@@ -164,7 +164,8 @@ The brief asks for 6,000 Competitors polled every 15 minutes, a source limit of 
 - **LLM client.** One OpenAI-compatible client and no provider SDK, so the mock LLM, a real provider, and Ollama are all configuration.
 - **Scheduler in the backend process.** One instance, state in Postgres, no Redis or queue. Considered: a job queue (more moving parts, nothing in the brief needs it at one instance). Scaling to several instances is only described.
 - **Database.** Postgres with Drizzle and `drizzle-kit` migrations, instead of a flat file: the atomic budget counter, `next_poll_at` scheduling, and the row count above need a real database.
-- **Deployment.** A VPS with the same compose file plus Caddy for HTTPS, because one compose file works locally and in the cloud. Considered: Fly.io and Render (separate config for each of four services).
+- **Deployment.** A VPS with the same compose file, because one compose file works locally and in the cloud. Considered: Fly.io and Render (separate config for each of four services).
+- **Shared reverse proxy.** One Caddy per server (`deploy/proxy/`) owns ports 80 and 443 and serves each project on its own subdomain; a project joins the external `proxy` network under an alias and publishes no ports. Considered: Caddy inside this compose project (simplest, but it holds 80/443, so a second project on the same server cannot get HTTPS); one hostname with path prefixes per project (the frontend and its `/api` proxy assume they live at `/`).
 
 ## What was left out on purpose
 
@@ -201,20 +202,15 @@ Counters restart from zero when the backend restarts; the panels use `increase()
 
 ## Deploy to a VPS
 
-Status: **not deployed yet.** The procedure below is what the files in this repository are set up for; it has not been run on a real server, and the override was only checked with `docker compose config` (it shows that only Caddy publishes ports); `docker compose up` was not run with it. Fill in the live link at the top of this file after the first deployment.
-
-The production setup is the normal compose file plus `docker-compose.prod.yml`, which adds Caddy and unpublishes every other port. Only ports 80 and 443 are reachable from outside.
+The production setup is the normal compose file plus `docker-compose.prod.yml`, which unpublishes every port (Grafana listens on the server's loopback only). HTTPS is served by a shared Caddy in `deploy/proxy/`, which runs as its own compose project, owns ports 80 and 443, and creates the Docker network `proxy`. The frontend joins that network under the alias `competitor-pulse`. Other projects on the same server join the same network under their own alias and get their own site block in the Caddyfile.
 
 1. **Server.** Any VPS with Docker Engine and the Compose plugin (Compose 2.24 or newer, because the override uses `!override`), a public IPv4 address, and ports 80 and 443 open in the provider's firewall.
-2. **Code.** `git clone <repository url> && cd competitor-pulse`.
-3. **Hostname.** Pick `SITE_ADDRESS` in this order:
-   1. The hostname the VPS provider gives the server, if it resolves to the server's IP.
-   2. Otherwise `<ip>.sslip.io` with dots replaced by dashes, for example `203-0-113-7.sslip.io` for `203.0.113.7`. This public DNS service resolves to the embedded IP, and Caddy can get a trusted certificate for it.
-   3. Last resort, if no certificate can be obtained: `:80`, which serves plain HTTP on the IP. Do not use this for anything private.
-4. **Settings.** Create `.env` next to `docker-compose.yml` (never commit it):
+2. **DNS.** Point the hostname at the server, for example `A pulse.example.com`, or a wildcard `A *.example.com` for several projects.
+3. **Proxy (once per server).** Copy `deploy/proxy/` to the server, for example `/opt/proxy`, and set the hostnames in its `Caddyfile`. Start it from that directory: `docker compose up -d`. Caddy requests the certificate on the first request to the hostname; certificates are kept in its `caddy_data` volume.
+4. **Code.** `git clone <repository url> && cd competitor-pulse`. The compose project name comes from the directory name, and the database volume is named after it (`competitor-pulse_pgdata`): keep the directory name, or set `COMPOSE_PROJECT_NAME=competitor-pulse` in `.env`, when moving an existing deployment to another checkout.
+5. **Settings.** Create `.env` next to `docker-compose.yml` (never commit it):
 
    ```sh
-   SITE_ADDRESS=203-0-113-7.sslip.io
    # Required: Grafana's admin password (the compose file refuses to start without it).
    GRAFANA_ADMIN_PASSWORD=change-me
    # Optional: a real LLM instead of the mock (see "Which LLM is used"), and the interval.
@@ -224,8 +220,10 @@ The production setup is the normal compose file plus `docker-compose.prod.yml`, 
    # POLL_INTERVAL_SECONDS=900
    ```
 
-5. **Start.** `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build`. Caddy requests the certificate on the first request to the hostname (DNS must already point at the server; certificates are kept in the `caddy_data` volume).
-6. **Check.** Open `https://<SITE_ADDRESS>/`, then `https://<SITE_ADDRESS>/api/health`. Follow logs with `docker compose -f docker-compose.yml -f docker-compose.prod.yml logs -f backend caddy`.
-7. **Update.** `git pull` and repeat step 5. Data stays in the `pgdata` volume.
+6. **Start.** `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build`. The proxy must be running first, because it creates the `proxy` network.
+7. **Check.** Open `https://<hostname>/`, then `https://<hostname>/api/health`. Follow logs with `docker compose -f docker-compose.yml -f docker-compose.prod.yml logs -f backend frontend`, and the proxy's with `docker compose logs -f caddy` in its directory.
+8. **Update.** `git pull` and repeat step 6. Data stays in the `pgdata` volume.
+
+Migrating from the earlier setup, where Caddy ran inside this compose project: run `docker compose -f docker-compose.yml -f docker-compose.prod.yml down --remove-orphans` once. The old Caddy container is no longer in the compose files, so a plain `down` leaves it running and holding ports 80 and 443, and the shared proxy cannot start. Never add `-v`: it deletes the database volume.
 
 Notes: the Postgres password in `docker-compose.yml` is a fixed local default; it is safe here only because the override does not publish the Postgres port. The provided source and mock LLM run in the same compose project, so the deployed instance can be pointed elsewhere with `SOURCE_BASE_URL` and `LLM_BASE_URL` as described above.
