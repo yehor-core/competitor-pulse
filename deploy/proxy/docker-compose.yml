@@ -1,0 +1,23 @@
+# Shared reverse proxy for every project on the server. Run it from its own directory: `docker compose up -d`.
+# It owns ports 80 and 443 and creates the `proxy` network that projects join (see docker-compose.prod.yml).
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - proxy
+
+networks:
+  proxy:
+    name: proxy
+
+volumes:
+  caddy_data:
+  caddy_config:
